@@ -14,6 +14,9 @@ RUN cd /comfyui && \
     git checkout "${COMFYUI_VERSION}" && \
     pip install --no-cache-dir -r requirements.txt && \
     test -f comfy_extras/nodes_minimax_h3.py && \
+    rm -rf .git && \
+    find /comfyui -type d -name __pycache__ -prune -exec rm -rf {} + && \
+    rm -rf /root/.cache /var/lib/apt/lists/* /tmp/* && \
     echo "ComfyUI ${COMFYUI_VERSION} / MiniMax H3 nodes OK"
 
 # モデル一式（合計約42GB）。ダウンロード先はリビジョン固定。
