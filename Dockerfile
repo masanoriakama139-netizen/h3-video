@@ -1,9 +1,12 @@
 # MiniMax H3 (10Eros Max v1.0) 用 RunPod Serverless 機械のレシピ
 # 今の Wan 用機械とは別物。モデルは組み立て時に焼き込む。
-FROM runpod/worker-comfyui:5.11.0-base
+FROM runpod/worker-comfyui:5.10.0-base
 
-# 土台同梱の ComfyUI は MiniMax H3 対応（0.30.0以降）より古い可能性があるため、
-# H3 対応版へ更新し、H3 用ノードがあることを組み立て時に確認する。
+# 2026-12-24 に Docker Hub API で確認：実在する最新タグは 5.10.0-base
+# （5.11.0 は GitHub リリースのみで Docker Hub に 5.11.0-base は無い）。
+# 5.10.0-base 同梱の ComfyUI は 0.34.0 で、MiniMax H3 対応条件（0.30.0以降）を満たす。
+# それでも疎注意（0.35.0以降）等を使うため H3 対応版へ更新し、
+# H3 用ノードがあることを組み立て時に確認する。
 # 更新に失敗したら組み立て自体を失敗させる（壊れた機械を作らない）。
 ARG COMFYUI_VERSION=v0.43.1
 RUN cd /comfyui && \
