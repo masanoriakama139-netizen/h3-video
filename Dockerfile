@@ -10,18 +10,24 @@
 # - 疎注意（BlockSparseAttention、SLA 13%）は ComfyUI 標準部品なので追加不要。
 
 # ---- SageAttention を作る段階（最終イメージには残らない） ----
-# 2026-12-25 組み立て#6・#7・#8 の失敗を踏まえた根本修正:
-# 実行用（runtime）土台の中で部品を作ろうとするのが間違いだった。
+# 2026-12-25 組み立て#6〜#9 の失敗を踏まえ、最初から見直した形:
 # - #6: 実行用土台に開発用ファイルが無く Python.h / cusparse.h で停止
 # - #7: apt で CUDA 開発用パッケージを足すと版が噛み合わず停止
-# - #8: 開発用イメージから必要なファイルだけ写すと、リンク先などが欠けて
-#       cuda_runtime.h で停止（部分コピーは確実でない）
-# そのため、作る段階の土台そのものを公式開発用イメージにする。
-# 開発用イメージには nvcc・見出しファイル・ライブラリが最初から全部入っている。
-# 版は最終イメージの土台（nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04 系）と
-# 同じ CUDA 12.8.1 / Ubuntu 24.04 に合わせる。
-# Python は Ubuntu 24.04 標準の 3.12、torch は最終イメージと全く同じ版を
-# 下の段階で実物から読み取って入れる（版を手で書かない＝ずれようがない）。
+# - #8: 開発用イメージから必要なファイルだけ写すと cuda_runtime.h で停止
+# - #9: 開発用土台に替えたら、今度は Python 側の材料（packaging）が
+#       無くて停止。土台を替えたことで、前の土台に偶然入っていた
+#       Python の材料まで一緒に無くなっていた。
+# 教訓: 「土台に最初から入っているはず」で済ませず、部品作りに要る
+# 材料を全部このレシピで明示して入れ、作り始める前に全部そろっているか
+# 確認してから進む。材料の一覧:
+#   [土台] 公式開発用イメージ（nvcc・CUDA 見出しファイル・ライブラリ一式）
+#          版は最終イメージの土台と同じ CUDA 12.8.1 / Ubuntu 24.04
+#   [apt]  Python 3.12 本体＋開発用ファイル、pip、コンパイラ一式、
+#          ninja（道具）、git、OpenMP の実行用ライブラリ
+#   [pip]  packaging / setuptools / wheel / ninja（Python 側の材料。
+#          --no-build-isolation で作るため、作る側に全部要る）
+#   [pip]  torch（最終イメージと全く同じ版を実物から読み取って入れる。
+#          版を手で書かない＝ずれようがない）
 # 出来た部品だけを最終イメージへコピーするので、開発用一式は残らない。
 
 # 最終イメージの torch / Python / CUDA の版を実物から読み取る段階
@@ -34,37 +40,67 @@ RUN python -c "import sys, torch; \
 
 FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04 AS sage-builder
 
-# Python 3.12（開発用ファイル込み）とコンパイラ・git。Ubuntu 標準のものだけ。
-# CUDA のパッケージは apt で触らない（開発用イメージに最初から入っている）。
+# [apt] Python 3.12（開発用ファイル込み）とコンパイラ・git 等。
+# Ubuntu 標準のものだけ。CUDA のパッケージは apt で触らない
+# （開発用イメージに最初から入っている。#7 の失敗の再発防止）。
+# setuptools 等の Python 側の材料は apt ではなく次の pip で入れる
+# （apt 版と pip 版が混ざると pip が入れ替えに失敗することがあるため）。
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-        python3.12 python3.12-dev python3-pip python3-setuptools \
-        build-essential ninja-build git && \
-    rm -rf /var/lib/apt/lists/* && \
-    test -f /usr/include/python3.12/Python.h && \
+        python3.12 python3.12-dev python3-pip \
+        build-essential ninja-build git libgomp1 && \
+    rm -rf /var/lib/apt/lists/*
+
+# [pip] Python 側の材料を全部入れる（#9 の packaging 不足の再発防止）。
+# --no-build-isolation で作る以上、作る側の環境に全部そろえる必要がある。
+# 配布先は通常の PyPI（torch 用の配布先にはこれらが無いので分ける）。
+# --ignore-installed: apt 版の setuptools 等が偶然入っていても、
+# pip がそれを取り除こうとして失敗しないよう、無視して上書きする。
+RUN python3.12 -m pip install --break-system-packages --no-cache-dir \
+        --ignore-installed \
+        "packaging>=24" "setuptools>=75" "wheel>=0.44" "ninja>=1.11"
+
+# [pip] 最終イメージと全く同じ版の torch を入れる（CUDA 12.8 用の配布先から）。
+COPY --from=torch-info /tmp/torch-version.txt /tmp/torch-version.txt
+RUN python3.12 -m pip install --break-system-packages --no-cache-dir \
+        "torch==$(cat /tmp/torch-version.txt)" \
+        --index-url https://download.pytorch.org/whl/cu128
+
+# 作り始める前に、材料が全部そろっているか一つずつ確認する。
+# 足りなければ、長い作業に入る前にここで止まる（原因がすぐ分かる）。
+RUN test -f /usr/include/python3.12/Python.h && \
     test -f /usr/local/cuda/include/cuda_runtime.h && \
     test -f /usr/local/cuda/include/cusparse.h && \
-    nvcc --version
-
-# 最終イメージと全く同じ版の torch を入れる（CUDA 12.8 用の配布先から）。
-COPY --from=torch-info /tmp/torch-version.txt /tmp/torch-version.txt
-RUN pip install --break-system-packages --no-cache-dir \
-        "torch==$(cat /tmp/torch-version.txt)" \
-        --index-url https://download.pytorch.org/whl/cu128 && \
-    python3.12 -c "import sys, torch; print(sys.version); \
-        print(torch.__version__, torch.version.cuda); \
-        assert sys.version_info[:2] == (3, 12); \
-        assert torch.version.cuda.startswith('12.8')"
+    test -x /usr/local/cuda/bin/nvcc && \
+    command -v gcc && command -v g++ && command -v git && command -v ninja && \
+    gcc --version | head -1 && \
+    /usr/local/cuda/bin/nvcc --version | tail -1 && \
+    python3.12 -c "import sys; \
+        assert sys.version_info[:2] == (3, 12), sys.version; \
+        import packaging, setuptools, wheel, ninja, torch; \
+        print('python', sys.version.split()[0]); \
+        print('packaging', packaging.__version__); \
+        print('setuptools', setuptools.__version__); \
+        print('wheel', wheel.__version__); \
+        print('ninja', ninja.__version__); \
+        print('torch', torch.__version__, 'cuda', torch.version.cuda); \
+        assert torch.version.cuda.startswith('12.8')" && \
+    df -h / && \
+    echo "SageAttention build prerequisites OK"
 
 # SageAttention 2.2.0 をソースから作る。
 # 5090（sm120）だけでなく旧48GB機械（sm86/sm89）でも動くよう3種分を作る。
+# 並行数は控えめにする: 組み立て機はメモリが限られ、部品の並行作成と
+# ファイル単位の並行作成を両方強くすると、メモリ不足で止まる恐れがある。
+# 部品は1つずつ、ファイルは2並行まで（時間はかかるが確実に通す）。
 ENV CUDA_HOME=/usr/local/cuda
 RUN git clone --depth 1 --branch v2.2.0 https://github.com/thu-ml/SageAttention.git /tmp/SageAttention && \
     cd /tmp/SageAttention && \
     TORCH_CUDA_ARCH_LIST="8.6;8.9;12.0" \
     CUDA_HOME=/usr/local/cuda \
-    MAX_JOBS=4 \
-    pip wheel . --no-build-isolation --no-deps -w /wheels && \
+    EXT_PARALLEL=1 \
+    MAX_JOBS=2 \
+    python3.12 -m pip wheel . --no-build-isolation --no-deps -w /wheels && \
     ls -lh /wheels
 
 # ---- 本体 ----
