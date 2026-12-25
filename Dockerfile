@@ -10,76 +10,59 @@
 # - 疎注意（BlockSparseAttention、SLA 13%）は ComfyUI 標準部品なので追加不要。
 
 # ---- SageAttention を作る段階（最終イメージには残らない） ----
-# 2026-12-25 組み立て#6・#7 の失敗修正:
-# 土台は実行用（runtime）イメージで、部品作りに必要な開発用ファイルが無い
-# （#6: Python.h と cusparse.h が無くて停止）。
-# apt で CUDA の開発用パッケージを足す方法は、版の組み合わせが合わず失敗した
-# （#7: cuda-nvcc-12-8 が cuda-nvvm-12-8 (= 12.8.93-1) を入れられない）。
-# そのため apt の CUDA パッケージは使わず、同じ CUDA 12.8.1 / Ubuntu 24.04 の
-# 公式開発用イメージから、部品作りに必要なものだけをこの段階へ持ってくる。
-# 土台（worker-comfyui 5.10.0-base）は nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
-# 系なので、開発用も同じ版・同じOSに合わせる（出来た部品の互換性を保つ）。
-# 最終イメージにはこの段階のものは残らない（出来た部品だけコピーする）。
-FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04 AS cuda-devel
+# 2026-12-25 組み立て#6・#7・#8 の失敗を踏まえた根本修正:
+# 実行用（runtime）土台の中で部品を作ろうとするのが間違いだった。
+# - #6: 実行用土台に開発用ファイルが無く Python.h / cusparse.h で停止
+# - #7: apt で CUDA 開発用パッケージを足すと版が噛み合わず停止
+# - #8: 開発用イメージから必要なファイルだけ写すと、リンク先などが欠けて
+#       cuda_runtime.h で停止（部分コピーは確実でない）
+# そのため、作る段階の土台そのものを公式開発用イメージにする。
+# 開発用イメージには nvcc・見出しファイル・ライブラリが最初から全部入っている。
+# 版は最終イメージの土台（nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04 系）と
+# 同じ CUDA 12.8.1 / Ubuntu 24.04 に合わせる。
+# Python は Ubuntu 24.04 標準の 3.12、torch は最終イメージと全く同じ版を
+# 下の段階で実物から読み取って入れる（版を手で書かない＝ずれようがない）。
+# 出来た部品だけを最終イメージへコピーするので、開発用一式は残らない。
 
-FROM runpod/worker-comfyui:5.10.0-base AS sage-builder
+# 最終イメージの torch / Python / CUDA の版を実物から読み取る段階
+FROM runpod/worker-comfyui:5.10.0-base AS torch-info
+RUN python -c "import sys, torch; \
+        assert sys.version_info[:2] == (3, 12), sys.version; \
+        assert torch.version.cuda.startswith('12.8'), torch.version.cuda; \
+        open('/tmp/torch-version.txt', 'w').write(torch.__version__)" && \
+    cat /tmp/torch-version.txt
 
-# 開発用イメージから、作るのに必要なものだけを写す。
-# - bin: nvcc 等の道具一式
-# - include: cusparse.h / cublas 等の見出しファイル一式（thrust / cub 含む）
-# - nvvm: nvcc が内部で使うもの
-# - lib64/stubs と libcudart: 部品を繋ぐときに必要なもの
-# - cudnn の見出しファイル（あれば）
-# 大きい計算ライブラリ本体は実行用土台に既にあるので写さない（容量節約）。
-RUN --mount=type=bind,from=cuda-devel,source=/usr/local/cuda-12.8,target=/tmp/cuda-devel \
-    --mount=type=bind,from=cuda-devel,source=/usr/include,target=/tmp/devel-include \
-    set -e && \
-    mkdir -p /usr/local/cuda-12.8/lib64/stubs && \
-    cp -a /tmp/cuda-devel/bin /tmp/cuda-devel/include /tmp/cuda-devel/nvvm \
-        /usr/local/cuda-12.8/ && \
-    cp -a /tmp/cuda-devel/lib64/stubs/. /usr/local/cuda-12.8/lib64/stubs/ && \
-    cp -a /tmp/cuda-devel/lib64/libcudart.so* /usr/local/cuda-12.8/lib64/ && \
-    for f in /tmp/devel-include/cudnn*.h; do \
-        if [ -e "$f" ]; then cp -a "$f" /usr/local/cuda-12.8/include/; fi; \
-    done && \
-    if [ -d /tmp/devel-include/x86_64-linux-gnu/cudnn_v9 ]; then \
-        mkdir -p /usr/include/x86_64-linux-gnu && \
-        cp -a /tmp/devel-include/x86_64-linux-gnu/cudnn_v9 \
-            /usr/include/x86_64-linux-gnu/; \
-    fi && \
-    echo "cuda devel files copied"
+FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04 AS sage-builder
 
-ENV CUDA_HOME=/usr/local/cuda-12.8
-
-# Python.h と C++ コンパイラは Ubuntu 標準のものだけ apt で入れる
-# （CUDA のパッケージは apt で触らない。土台の Python 3.12 に合わせる）。
+# Python 3.12（開発用ファイル込み）とコンパイラ・git。Ubuntu 標準のものだけ。
+# CUDA のパッケージは apt で触らない（開発用イメージに最初から入っている）。
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-        python3.12-dev build-essential && \
-    rm -rf /var/lib/apt/lists/*
+        python3.12 python3.12-dev python3-pip python3-setuptools \
+        build-essential ninja-build git && \
+    rm -rf /var/lib/apt/lists/* && \
+    test -f /usr/include/python3.12/Python.h && \
+    test -f /usr/local/cuda/include/cuda_runtime.h && \
+    test -f /usr/local/cuda/include/cusparse.h && \
+    nvcc --version
 
-# 足りないファイルがあれば、長い部品作りの前にここで止める（原因を早く出す）。
-# Python の置き場（venv）側の見出し置き場に Python.h が無い場合は、
-# 同じ版（3.12）の開発用ファイルをそこへ写しておく。作る段階だけの処置。
-RUN test -f /usr/include/python3.12/Python.h && \
-    PYINC="$(python -c "import sysconfig; print(sysconfig.get_paths()['include'])")" && \
-    echo "python include: $PYINC" && \
-    mkdir -p "$PYINC" && \
-    if [ ! -f "$PYINC/Python.h" ]; then cp -r /usr/include/python3.12/. "$PYINC"/; fi && \
-    test -f "$PYINC/Python.h" && \
-    test -f /usr/local/cuda-12.8/include/cusparse.h && \
-    test -f /usr/local/cuda-12.8/include/cublas.h && \
-    test -e /usr/local/cuda-12.8/lib64/libcudart.so && \
-    test -e /usr/local/cuda-12.8/lib64/stubs/libcuda.so && \
-    ls /usr/local/cuda-12.8/include/cudnn*.h 2>/dev/null || echo "cudnn headers: none copied" && \
-    /usr/local/cuda-12.8/bin/nvcc --version && \
-    echo "build headers OK"
+# 最終イメージと全く同じ版の torch を入れる（CUDA 12.8 用の配布先から）。
+COPY --from=torch-info /tmp/torch-version.txt /tmp/torch-version.txt
+RUN pip install --break-system-packages --no-cache-dir \
+        "torch==$(cat /tmp/torch-version.txt)" \
+        --index-url https://download.pytorch.org/whl/cu128 && \
+    python3.12 -c "import sys, torch; print(sys.version); \
+        print(torch.__version__, torch.version.cuda); \
+        assert sys.version_info[:2] == (3, 12); \
+        assert torch.version.cuda.startswith('12.8')"
 
-RUN python -c "import torch, sys; print(sys.version); print(torch.__version__, torch.version.cuda)" && \
-    git clone --depth 1 --branch v2.2.0 https://github.com/thu-ml/SageAttention.git /tmp/SageAttention && \
+# SageAttention 2.2.0 をソースから作る。
+# 5090（sm120）だけでなく旧48GB機械（sm86/sm89）でも動くよう3種分を作る。
+ENV CUDA_HOME=/usr/local/cuda
+RUN git clone --depth 1 --branch v2.2.0 https://github.com/thu-ml/SageAttention.git /tmp/SageAttention && \
     cd /tmp/SageAttention && \
     TORCH_CUDA_ARCH_LIST="8.6;8.9;12.0" \
-    CUDA_HOME=/usr/local/cuda-12.8 \
+    CUDA_HOME=/usr/local/cuda \
     MAX_JOBS=4 \
     pip wheel . --no-build-isolation --no-deps -w /wheels && \
     ls -lh /wheels
