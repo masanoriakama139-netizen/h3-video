@@ -12,10 +12,34 @@
 # ---- SageAttention を作る段階（最終イメージには残らない） ----
 FROM runpod/worker-comfyui:5.10.0-base AS sage-builder
 
+# 2026-12-25 組み立て#6 の失敗修正:
+# 土台は実行用（runtime）イメージで、部品作りに必要な開発用ファイルが無い。
+# そのため Python.h と cusparse.h が無くて止まった。作る段階にだけ足す。
+# - python3.12-dev: Python.h（土台の Python 3.12 に合わせる）
+# - cuda-libraries-dev-12-8: cusparse.h を含む CUDA 計算部品の開発用ファイル一式
+#   （cublas / cufft / curand / cusolver / cusparse 等。1つだけ足すと
+#     次のファイル不足でまた止まるので一式入れる）
+# - cuda-cccl-12-8: thrust / cub 等の見出しファイル
+# 最終イメージにはこの段階のものは残らない（出来た部品だけコピーする）。
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-        cuda-nvcc-12-8 cuda-cudart-dev-12-8 build-essential && \
+        cuda-nvcc-12-8 cuda-cudart-dev-12-8 cuda-libraries-dev-12-8 \
+        cuda-cccl-12-8 python3.12-dev build-essential && \
     rm -rf /var/lib/apt/lists/*
+
+# 足りないファイルがあれば、長い部品作りの前にここで止める（原因を早く出す）。
+# Python の置き場（venv）側の見出し置き場に Python.h が無い場合は、
+# 同じ版（3.12）の開発用ファイルをそこへ写しておく。作る段階だけの処置。
+RUN test -f /usr/include/python3.12/Python.h && \
+    PYINC="$(python -c "import sysconfig; print(sysconfig.get_paths()['include'])")" && \
+    echo "python include: $PYINC" && \
+    mkdir -p "$PYINC" && \
+    if [ ! -f "$PYINC/Python.h" ]; then cp -r /usr/include/python3.12/. "$PYINC"/; fi && \
+    test -f "$PYINC/Python.h" && \
+    test -f /usr/local/cuda-12.8/include/cusparse.h && \
+    test -f /usr/local/cuda-12.8/include/cublas.h && \
+    /usr/local/cuda-12.8/bin/nvcc --version && \
+    echo "build headers OK"
 
 RUN python -c "import torch, sys; print(sys.version); print(torch.__version__, torch.version.cuda)" && \
     git clone --depth 1 --branch v2.2.0 https://github.com/thu-ml/SageAttention.git /tmp/SageAttention && \
