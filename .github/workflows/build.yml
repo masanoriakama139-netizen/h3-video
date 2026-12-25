@@ -5,6 +5,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# 続けて上げたとき、古い組み立てを止めて最新だけ残す（容量と時間の節約）。
+concurrency:
+  group: build-h3-worker
+  cancel-in-progress: true
+
 permissions:
   contents: read
   packages: write
