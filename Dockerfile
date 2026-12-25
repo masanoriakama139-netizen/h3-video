@@ -128,7 +128,7 @@ RUN cd /comfyui && \
 COPY --from=sage-builder /wheels/*.whl /tmp/
 RUN pip install --no-cache-dir --no-deps /tmp/*.whl && \
     rm -f /tmp/*.whl && \
-    python -c "import sageattention; print('sageattention', sageattention.__version__)"
+    python -c "import sageattention; print('sageattention OK')"
 
 # 追加の部品2つ。版は固定する（新しい版が古い ComfyUI で壊れるのを避ける）。
 # - KJNodes 6edfa76（2026-08-05、H3 用 SageAttention 部品の実績がある版）
