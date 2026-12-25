@@ -10,21 +10,52 @@
 # - 疎注意（BlockSparseAttention、SLA 13%）は ComfyUI 標準部品なので追加不要。
 
 # ---- SageAttention を作る段階（最終イメージには残らない） ----
+# 2026-12-25 組み立て#6・#7 の失敗修正:
+# 土台は実行用（runtime）イメージで、部品作りに必要な開発用ファイルが無い
+# （#6: Python.h と cusparse.h が無くて停止）。
+# apt で CUDA の開発用パッケージを足す方法は、版の組み合わせが合わず失敗した
+# （#7: cuda-nvcc-12-8 が cuda-nvvm-12-8 (= 12.8.93-1) を入れられない）。
+# そのため apt の CUDA パッケージは使わず、同じ CUDA 12.8.1 / Ubuntu 24.04 の
+# 公式開発用イメージから、部品作りに必要なものだけをこの段階へ持ってくる。
+# 土台（worker-comfyui 5.10.0-base）は nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
+# 系なので、開発用も同じ版・同じOSに合わせる（出来た部品の互換性を保つ）。
+# 最終イメージにはこの段階のものは残らない（出来た部品だけコピーする）。
+FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04 AS cuda-devel
+
 FROM runpod/worker-comfyui:5.10.0-base AS sage-builder
 
-# 2026-12-25 組み立て#6 の失敗修正:
-# 土台は実行用（runtime）イメージで、部品作りに必要な開発用ファイルが無い。
-# そのため Python.h と cusparse.h が無くて止まった。作る段階にだけ足す。
-# - python3.12-dev: Python.h（土台の Python 3.12 に合わせる）
-# - cuda-libraries-dev-12-8: cusparse.h を含む CUDA 計算部品の開発用ファイル一式
-#   （cublas / cufft / curand / cusolver / cusparse 等。1つだけ足すと
-#     次のファイル不足でまた止まるので一式入れる）
-# - cuda-cccl-12-8: thrust / cub 等の見出しファイル
-# 最終イメージにはこの段階のものは残らない（出来た部品だけコピーする）。
+# 開発用イメージから、作るのに必要なものだけを写す。
+# - bin: nvcc 等の道具一式
+# - include: cusparse.h / cublas 等の見出しファイル一式（thrust / cub 含む）
+# - nvvm: nvcc が内部で使うもの
+# - lib64/stubs と libcudart: 部品を繋ぐときに必要なもの
+# - cudnn の見出しファイル（あれば）
+# 大きい計算ライブラリ本体は実行用土台に既にあるので写さない（容量節約）。
+RUN --mount=type=bind,from=cuda-devel,source=/usr/local/cuda-12.8,target=/tmp/cuda-devel \
+    --mount=type=bind,from=cuda-devel,source=/usr/include,target=/tmp/devel-include \
+    set -e && \
+    mkdir -p /usr/local/cuda-12.8/lib64/stubs && \
+    cp -a /tmp/cuda-devel/bin /tmp/cuda-devel/include /tmp/cuda-devel/nvvm \
+        /usr/local/cuda-12.8/ && \
+    cp -a /tmp/cuda-devel/lib64/stubs/. /usr/local/cuda-12.8/lib64/stubs/ && \
+    cp -a /tmp/cuda-devel/lib64/libcudart.so* /usr/local/cuda-12.8/lib64/ && \
+    for f in /tmp/devel-include/cudnn*.h; do \
+        if [ -e "$f" ]; then cp -a "$f" /usr/local/cuda-12.8/include/; fi; \
+    done && \
+    if [ -d /tmp/devel-include/x86_64-linux-gnu/cudnn_v9 ]; then \
+        mkdir -p /usr/include/x86_64-linux-gnu && \
+        cp -a /tmp/devel-include/x86_64-linux-gnu/cudnn_v9 \
+            /usr/include/x86_64-linux-gnu/; \
+    fi && \
+    echo "cuda devel files copied"
+
+ENV CUDA_HOME=/usr/local/cuda-12.8
+
+# Python.h と C++ コンパイラは Ubuntu 標準のものだけ apt で入れる
+# （CUDA のパッケージは apt で触らない。土台の Python 3.12 に合わせる）。
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-        cuda-nvcc-12-8 cuda-cudart-dev-12-8 cuda-libraries-dev-12-8 \
-        cuda-cccl-12-8 python3.12-dev build-essential && \
+        python3.12-dev build-essential && \
     rm -rf /var/lib/apt/lists/*
 
 # 足りないファイルがあれば、長い部品作りの前にここで止める（原因を早く出す）。
@@ -38,6 +69,9 @@ RUN test -f /usr/include/python3.12/Python.h && \
     test -f "$PYINC/Python.h" && \
     test -f /usr/local/cuda-12.8/include/cusparse.h && \
     test -f /usr/local/cuda-12.8/include/cublas.h && \
+    test -e /usr/local/cuda-12.8/lib64/libcudart.so && \
+    test -e /usr/local/cuda-12.8/lib64/stubs/libcuda.so && \
+    ls /usr/local/cuda-12.8/include/cudnn*.h 2>/dev/null || echo "cudnn headers: none copied" && \
     /usr/local/cuda-12.8/bin/nvcc --version && \
     echo "build headers OK"
 
