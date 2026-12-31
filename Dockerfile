@@ -150,12 +150,12 @@ RUN cd /comfyui/custom_nodes && \
     rm -rf /root/.cache && \
     echo "KJNodes / H3-Multishot OK"
 
-# モデル一式（合計約42GB）。ダウンロード先はリビジョン固定。
+# モデル一式（合計約39.5GB）。ダウンロード先はリビジョン固定。
 # 匿名ダウンロードできることを 2026-12-24 に HEAD で確認済み（トークン不要）。
 RUN mkdir -p /comfyui/models/diffusion_models /comfyui/models/text_encoders /comfyui/models/vae && \
     cd /comfyui/models && \
-    ( wget -q -O diffusion_models/10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors \
-        https://huggingface.co/TenStrip/10Eros-Max/resolve/e2411fbe43e7a4629e271aba9aad68fe3a5c0137/10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors & \
+    ( wget -q -O diffusion_models/10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors \
+        https://huggingface.co/TenStrip/10Eros-Max/resolve/e2411fbe43e7a4629e271aba9aad68fe3a5c0137/10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors & \
       wget -q -O text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors \
         https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors & \
       wget -q -O vae/minimax_h3_video_vae_int8_convrot.safetensors \
@@ -164,7 +164,7 @@ RUN mkdir -p /comfyui/models/diffusion_models /comfyui/models/text_encoders /com
         https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e/vae/minimax_h3_audio_vae_fp32.safetensors & \
       wait ) && \
     check() { actual=$(stat -c%s "$1"); if [ "$actual" != "$2" ]; then echo "SIZE MISMATCH: $1 expected $2 got $actual"; exit 1; fi; echo "OK $1 $actual"; } && \
-    check diffusion_models/10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors 22893198448 && \
+    check diffusion_models/10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors 20197375632 && \
     check text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors 15687142551 && \
     check vae/minimax_h3_video_vae_int8_convrot.safetensors 2811065184 && \
     check vae/minimax_h3_audio_vae_fp32.safetensors 605254808 && \
